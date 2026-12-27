@@ -19,12 +19,15 @@ package com.android.quickstep.views
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM
+import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.UserHandle
+import android.provider.Settings
 import android.util.FloatProperty
 import android.util.Log
 import android.util.Property
+import android.view.Display.DEFAULT_DISPLAY
 import android.view.KeyEvent
 import android.view.RemoteAnimationTarget
 import android.view.View
@@ -47,6 +50,7 @@ import com.android.launcher3.PagedView.INVALID_PAGE
 import com.android.launcher3.R
 import com.android.launcher3.Utilities.debugLog
 import com.android.launcher3.Utilities.getPivotsForScalingRectToRect
+import com.android.launcher3.Utilities.isDesktopFormFactor
 import com.android.launcher3.automation.AutomationChange
 import com.android.launcher3.automation.AutomationRepository
 import com.android.launcher3.concurrent.annotations.Ui
@@ -166,9 +170,31 @@ constructor(
         taskGroups: List<GroupTask>,
         getActiveDeskId: (displayId: Int) -> Int,
     ): List<GroupTask> {
+        val context = recentsView.context
+        val keepDefaultDisplayFullscreen =
+            isDesktopFormFactor(context) &&
+                Settings.Global.getInt(
+                    context.contentResolver, "pc_tablet_mode_switch_ui", 0
+                ) != 0 &&
+                Settings.Global.getInt(context.contentResolver, "pc_tablet_mode", 0) != 0
+        return foldFullscreenTasksIntoDesks(taskGroups, getActiveDeskId, keepDefaultDisplayFullscreen)
+    }
+
+    @VisibleForTesting
+    fun foldFullscreenTasksIntoDesks(
+        taskGroups: List<GroupTask>,
+        getActiveDeskId: (displayId: Int) -> Int,
+        keepDefaultDisplayFullscreen: Boolean,
+    ): List<GroupTask> {
         // A task without bounds could not be placed among the windows: it stays a card.
+        // On touch-first PC Home, keep individual fullscreen cards: clicking an off-desk
+        // window in a DesktopTaskView would otherwise move that application into freeform.
         val fullscreenGroups =
-            taskGroups.filterIsInstance<SingleTask>().filter { it.task.appBounds != null }
+            taskGroups.filterIsInstance<SingleTask>().filter {
+                it.task.appBounds != null &&
+                    !(keepDefaultDisplayFullscreen && it.displayId == DEFAULT_DISPLAY &&
+                        it.task.key.windowingMode == WINDOWING_MODE_FULLSCREEN)
+            }
         if (fullscreenGroups.isEmpty()) {
             return taskGroups
         }

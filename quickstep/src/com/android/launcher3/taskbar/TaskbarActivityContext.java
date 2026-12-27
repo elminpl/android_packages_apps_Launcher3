@@ -46,9 +46,12 @@ import static com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR;
 import static com.android.launcher3.util.Executors.getTaskbarUiThread;
 import static com.android.quickstep.RecentsFilterState.EMPTY_FILTER;
 import static com.android.quickstep.util.AnimUtils.completeRunnableListCallback;
+import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_BOUNCER_SHOWING;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_DUAL_SHADE_ENABLED;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_NOTIFICATION_PANEL_VISIBLE;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_QUICK_ACTIONS_SHOWING;
+import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING;
+import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING_OCCLUDED;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_VOICE_INTERACTION_WINDOW_SHOWING;
 import static com.android.wm.shell.Flags.enableBubbleBar;
 import static com.android.wm.shell.Flags.enableBubbleBarOnPhones;
@@ -329,6 +332,8 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
     private final boolean mIsSingleBar;
     private final boolean mIsAutoHide;
     private boolean mAutoHideRevealed;
+    private boolean mAutoHideKeyguardShowing;
+    private boolean mAutoHideBouncerShowing;
     // On the taskbar's own thread (getUiExecutor, TASKBAR_UI_THREAD when that flag is on): hiding the bar from the
     // main thread touched its window from the wrong thread and crashed the launcher (#229).
     private final Handler mAutoHideHandler = getUiExecutor().getHandler();
@@ -1410,6 +1415,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
 
     public void updateSysuiStateFlags(@SystemUiStateFlags long systemUiStateFlags,
             boolean fromInit) {
+        updateAutoHideAuthenticationState(systemUiStateFlags);
         mControllers.navbarButtonsViewController.updateStateForSysuiFlags(systemUiStateFlags,
                 fromInit);
         onNotificationShadeExpandChanged(systemUiStateFlags, fromInit || isPhoneMode());
@@ -2680,6 +2686,14 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
         return mIsAutoHide;
     }
 
+    /** Whether the PC taskbar window is currently reduced to its reveal strip. */
+    public boolean isAutoHideCollapsed() {
+        return mIsAutoHide && !mAutoHideRevealed && !mAutoHideBouncerShowing
+                && !isTaskbarWindowFullscreen() && mPcBar != null && !isPhoneMode()
+                && mWindowLayoutParams != null
+                && mWindowLayoutParams.height == getAutoHideWindowSize(mLastRequestedNonFullscreenSize);
+    }
+
     /**
      * The auto hide of the display of {@code windowContext}: its own value, else the plain one
      * (PcDisplaySettings).
@@ -2689,22 +2703,59 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
                 windowContext.getDisplay(), 0) != 0;
     }
 
+    /** Authentication takes precedence over revealing the app taskbar. */
+    public boolean isAutoHideRevealBlocked() {
+        return mAutoHideKeyguardShowing || mAutoHideBouncerShowing;
+    }
+
+    private void updateAutoHideAuthenticationState(long flags) {
+        if (!mIsAutoHide || mPcBar == null || isPhoneMode()) {
+            return;
+        }
+        boolean keyguardShowing = (flags & SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING) != 0
+                && (flags & SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING_OCCLUDED) == 0;
+        boolean bouncerShowing = (flags & SYSUI_STATE_BOUNCER_SHOWING) != 0;
+        if (keyguardShowing == mAutoHideKeyguardShowing
+                && bouncerShowing == mAutoHideBouncerShowing) {
+            return;
+        }
+        mAutoHideKeyguardShowing = keyguardShowing;
+        mAutoHideBouncerShowing = bouncerShowing;
+        if (isAutoHideRevealBlocked()) {
+            mAutoHideHandler.removeCallbacks(mAutoHideRunnable);
+            // Authentication must not inherit a previously revealed app taskbar.
+            if (mAutoHideRevealed) {
+                mAutoHideRevealed = false;
+                Settings.System.putInt(getContentResolver(), PcBar.barRevealedKey(getDisplayId()), 0);
+            }
+        }
+        setTaskbarWindowSize(mLastRequestedNonFullscreenSize);
+        // Even when the size is unchanged, the reveal strip may have become untouchable.
+        mControllers.runAfterInit(
+                mControllers.taskbarInsetsController::onTaskbarOrBubblebarWindowHeightOrInsetsChanged);
+        mDragLayer.requestLayout();
+    }
+
     /**
-     * Auto hide of the taskbar (Settings.Secure pc_taskbar_autohide): it reserves no space, and
-     * while hidden its window is only a strip at the screen's bottom edge. The pointer reaching it
-     * (or a touch on it) shows the taskbar over the apps. It hides when the pointer leaves, a few
-     * seconds after a touch, or right after a swipe from the edge that became a system gesture,
-     * unless something of the taskbar is open.
+     * When auto-hide is collapsed, only a bottom strip remains. The bouncer requires room
+     * for Back, but does not reveal the app taskbar or change the persisted auto-hide setting.
      */
     private int getAutoHideWindowSize(int size) {
-        if (!mIsAutoHide || mAutoHideRevealed) {
-            return size;
-        }
-        return Math.max(2, Math.round(AUTOHIDE_EDGE_DP * getResources().getDisplayMetrics().density));
+        int stripSize = Math.max(2,
+                Math.round(AUTOHIDE_EDGE_DP * getResources().getDisplayMetrics().density));
+        return getAutoHideWindowSizeForState(size, stripSize, mIsAutoHide, mAutoHideRevealed,
+                mAutoHideBouncerShowing);
+    }
+
+    @VisibleForTesting
+    static int getAutoHideWindowSizeForState(int fullSize, int stripSize, boolean autoHide,
+            boolean revealed, boolean bouncerShowing) {
+        return !autoHide || revealed || bouncerShowing ? fullSize : stripSize;
     }
 
     private void setAutoHideRevealed(boolean revealed) {
-        if (!mIsAutoHide || mIsDestroyed || revealed == mAutoHideRevealed) {
+        if (!mIsAutoHide || mIsDestroyed || revealed == mAutoHideRevealed
+                || (revealed && isAutoHideRevealBlocked())) {
             return;
         }
         if (!revealed && (isTaskbarWindowFullscreen()
@@ -2742,7 +2793,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
 
     /** Hover events of the taskbar window, from {@link TaskbarDragLayer}. */
     void onAutoHideHover(MotionEvent ev) {
-        if (!mIsAutoHide) {
+        if (!mIsAutoHide || isAutoHideRevealBlocked()) {
             return;
         }
         switch (ev.getActionMasked()) {
@@ -2792,7 +2843,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
 
     /** Touch events of the taskbar window, from {@link TaskbarDragLayer}. */
     void onAutoHideTouch(MotionEvent ev) {
-        if (!mIsAutoHide) {
+        if (!mIsAutoHide || isAutoHideRevealBlocked()) {
             return;
         }
         switch (ev.getActionMasked()) {

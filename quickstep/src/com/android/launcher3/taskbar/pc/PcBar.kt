@@ -364,6 +364,7 @@ class PcBar(
 
     private var taskbarView: View? = null
     private var navContainer: View? = null
+    private var navPillBackgroundVisible = true
     private var lastNavWidth = 0
     private var lastNavRoomPx = -1
 
@@ -711,6 +712,19 @@ class PcBar(
         params.marginEnd = if (isAtStart) 0 else paddingPx
     }
 
+    /** Hide the PC capsule on keyguard, without hiding the bouncer's Back button. */
+    fun setNavPillVisible(visible: Boolean) {
+        if (navPillBackgroundVisible == visible) return
+        navPillBackgroundVisible = visible
+        applyNavPillVisibility()
+    }
+
+    private fun applyNavPillVisibility() {
+        // The classic layout uses a divider rather than a capsule.
+        (navContainer?.background as? GradientDrawable)?.alpha =
+            if (navPillBackgroundVisible) 255 else 0
+    }
+
     /** The buttons in one pill, or after a line in the classic layout, with the concept's glyphs. */
     fun styleNavButtons(container: LinearLayout) {
         attachNavContainer(container)
@@ -728,6 +742,7 @@ class PcBar(
                 }
             container.setPadding(0, 0, 0, 0)
         }
+        applyNavPillVisibility()
         for (i in 0 until container.childCount) {
             val button = container.getChildAt(i)
             val params = button.layoutParams as LinearLayout.LayoutParams

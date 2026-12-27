@@ -39,6 +39,7 @@ import android.graphics.Insets;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.provider.Settings;
 import android.util.ArrayMap;
 import android.util.Log;
 import android.view.Display;
@@ -52,6 +53,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 
 import com.android.launcher3.R;
+import com.android.launcher3.Utilities;
 import com.android.launcher3.dagger.LauncherAppSingleton;
 import com.android.launcher3.dagger.LauncherBaseAppComponent;
 import com.android.launcher3.display.DisplayController;
@@ -176,7 +178,9 @@ public class WindowManagerProxy {
         Resources systemRes = context.getResources();
         Configuration config = systemRes.getConfiguration();
 
-        boolean isLargeScreen = config.smallestScreenWidthDp > MIN_TABLET_WIDTH;
+        boolean isLargeScreen = config.smallestScreenWidthDp > MIN_TABLET_WIDTH
+                || (config.smallestScreenWidthDp == MIN_TABLET_WIDTH
+                        && isTouchFirstPcTabletUi(context));
         boolean isGesture = isGestureNav(context);
         boolean isPortrait = config.screenHeightDp > config.screenWidthDp;
         boolean isDefaultLandscape = isDefaultLandscape(context);
@@ -185,7 +189,11 @@ public class WindowManagerProxy {
                 isPortrait ? NAVBAR_HEIGHT : NAVBAR_HEIGHT_LANDSCAPE);
 
         int bottomNav = isLargeScreen
-                ? isTaskbarEnabled(context) ? 0 : getDimenByName(systemRes, NAVBAR_HEIGHT)
+                ? getLargeScreenBottomNavInset(isTaskbarEnabled(context),
+                        !taskbarShownOnHome && !isGesture && !isExternalDisplay(context)
+                                && isTouchFirstPcTabletUi(context),
+                        getDimenByName(systemRes, NAVBAR_HEIGHT),
+                        systemRes.getDimensionPixelSize(R.dimen.taskbar_size), navInsets.bottom)
                 : ((isPortrait != isDefaultLandscape || isGesture
                         ? navBarHeight
                         : 0)
@@ -341,7 +349,11 @@ public class WindowManagerProxy {
 
         int navBarHeightPortrait, navBarHeightLandscape, navbarWidthLandscape;
         int tabletNavBarHeight = mTaskbarDrawnInProcess
-                ? (isTaskbarEnabled(context) ? 0 : getDimenByName(systemRes, NAVBAR_HEIGHT))
+                ? getLargeScreenBottomNavInset(isTaskbarEnabled(context),
+                        !showDesktopTaskbarForFreeformDisplay(context) && !isGestureNav(context)
+                                && !isExternalDisplay(context) && isTouchFirstPcTabletUi(context),
+                        getDimenByName(systemRes, NAVBAR_HEIGHT),
+                        systemRes.getDimensionPixelSize(R.dimen.taskbar_size), 0)
                 : context.getResources().getDimensionPixelSize(R.dimen.taskbar_size);
 
         navBarHeightPortrait = isTablet
@@ -425,6 +437,31 @@ public class WindowManagerProxy {
                 context.getResources(), INVALID_RESOURCE_HANDLE) == 2;
     }
 
+    /**
+     * The PC's opt-in tablet UI separates the workspace hotseat from the navigation buttons.
+     * Read the same settings as DesktopDisplayModeController, without using hidden SDK APIs.
+     */
+    public static boolean isTouchFirstPcTabletUi(Context context) {
+        return Utilities.isDesktopFormFactor(context)
+                && getDisplayId(context) == DEFAULT_DISPLAY
+                && Settings.Global.getInt(context.getContentResolver(),
+                        "pc_tablet_mode_switch_ui", 0) != 0
+                && Settings.Global.getInt(context.getContentResolver(),
+                        "pc_tablet_mode", 0) != 0;
+    }
+
+    @VisibleForTesting
+    static int getLargeScreenBottomNavInset(boolean taskbarEnabled, boolean separateNavigation,
+            int systemNavHeight, int taskbarHeight, int reportedNavHeight) {
+        if (!taskbarEnabled) {
+            return systemNavHeight;
+        }
+        // Keep Home's hotseat above the separate button pill, including while its inset is
+        // temporarily zero during startup or auto-hide. This only normalizes Launcher bounds;
+        // it does not change the insets that the taskbar reports to apps.
+        return separateNavigation ? Math.max(taskbarHeight, reportedNavHeight) : 0;
+    }
+
     protected boolean isTaskbarEnabled(Context context) {
         return SettingsCache.INSTANCE.get(context).getValue(ENABLE_TASKBAR_URI);
     }
@@ -485,9 +522,10 @@ public class WindowManagerProxy {
                 DEFAULT_DISPLAY);
     }
 
-    private int getDisplayId(Context displayInfoContext) {
+    private static int getDisplayId(Context displayInfoContext) {
         try {
-            return displayInfoContext.getDisplay().getDisplayId();
+            Display display = displayInfoContext.getDisplay();
+            return display == null ? DEFAULT_DISPLAY : display.getDisplayId();
         } catch (UnsupportedOperationException e) {
             return DEFAULT_DISPLAY;
         }

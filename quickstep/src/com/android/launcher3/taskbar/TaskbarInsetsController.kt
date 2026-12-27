@@ -78,6 +78,25 @@ class TaskbarInsetsController(val context: TaskbarActivityContext) : LoggableTas
         private const val INDEX_RIGHT = 1
         private const val TAG = "TaskbarInsetsController"
 
+        /** The collapsed window is only the reveal strip; never include old button bounds. */
+        @VisibleForTesting
+        internal fun setCollapsedAutoHideTouchability(
+            info: ViewTreeObserver.InternalInsetsInfo,
+            canReveal: Boolean,
+            width: Int,
+            laidOutHeight: Int,
+            stripHeight: Int,
+        ): Int {
+            info.touchableRegion.setEmpty()
+            if (canReveal && width > 0 && laidOutHeight > 0 && stripHeight > 0) {
+                info.touchableRegion.set(
+                    0, (laidOutHeight - stripHeight).coerceAtLeast(0), width, laidOutHeight
+                )
+            }
+            info.setTouchableInsets(TOUCHABLE_INSETS_REGION)
+            return TOUCHABLE_INSETS_REGION
+        }
+
         private fun Region.addBoundsToRegion(bounds: Rect?) {
             bounds?.let { op(it, Region.Op.UNION) }
         }
@@ -370,6 +389,26 @@ class TaskbarInsetsController(val context: TaskbarActivityContext) : LoggableTas
                 }
             val dragging = bubbleControllers.dragToBubbleController.isDragInProgress
             return bubbleBarVisible && !dragging
+        }
+
+        if (context.isAutoHideCollapsed) {
+            // Layout may still describe the previous, expanded window. Restrict its region
+            // to the bottom strip rather than making the entire old frame touchable.
+            val canReveal =
+                !context.isAutoHideRevealBlocked &&
+                    context.dragLayer.alpha >= AlphaUpdateListener.ALPHA_CUTOFF_THRESHOLD &&
+                    controllers.uiController.isTaskbarTouchable &&
+                    (!context.isNotificationShadeExpanded ||
+                        context.isTaskbarTouchableBehindNotificationShade()) &&
+                    !controllers.taskbarOverlayController.isAnySystemDragInProgress
+            debugTouchableRegion.lastSetTouchableInsets =
+                setCollapsedAutoHideTouchability(
+                    insetsInfo, canReveal, context.dragLayer.width,
+                    context.dragLayer.height, windowLayoutParams.height
+                )
+            debugTouchableRegion.lastSetTouchableReason = "Collapsed PC auto-hide strip"
+            debugTouchableRegion.lastSetTouchableBounds.set(insetsInfo.touchableRegion.bounds)
+            return
         }
 
         insetsInfo.touchableRegion.setEmpty()

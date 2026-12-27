@@ -43,6 +43,7 @@ import static com.android.launcher3.util.MultiPropertyFactory.MULTI_PROPERTY_VAL
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_A11Y_BUTTON_CLICKABLE;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_A11Y_BUTTON_LONG_CLICKABLE;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_BACK_DISABLED;
+import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_BOUNCER_SHOWING;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_BACK_DISMISS_IME;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_DIALOG_SHOWING;
 import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_DISABLE_GESTURE_SPLIT_INVOCATION;
@@ -80,6 +81,7 @@ import android.os.Handler;
 import android.os.SystemProperties;
 import android.provider.Settings;
 import android.util.Property;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -97,6 +99,7 @@ import android.widget.LinearLayout;
 import android.widget.Space;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.launcher3.DeviceProfile;
 import com.android.launcher3.LauncherAnimUtils;
@@ -545,9 +548,11 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
         int navButtonSize = mContext.getResources().getDimensionPixelSize(
                 R.dimen.taskbar_nav_buttons_size);
         boolean isRtl = Utilities.isRtl(mContext.getResources());
+        // PC buttons have their own tile order and placement; the tablet offset can clip Back.
         if (!mContext.isPhoneMode()) {
             mPropertyHolders.add(new StatePropertyHolder(
                     mBackButton, flags -> mContext.isUserSetupComplete()
+                    && !isTouchFirstPcNavigation()
                     && ((flags & FLAG_ONLY_BACK_FOR_BOUNCER_VISIBLE) != 0
                     || (flags & FLAG_KEYGUARD_VISIBLE) != 0)
                     && (!shouldShowHomeButtonInLockscreen(flags)),
@@ -947,6 +952,30 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
         for (int i = 0; i < count; i++) {
             mPropertyHolders.get(i).setState(mState, mContext.isGestureNav());
         }
+        PcBar pcBar = mContext.getPcBar();
+        if (pcBar != null) {
+            pcBar.setNavPillVisible(shouldShowPcNavPill(
+                    isTouchFirstPcNavigation(),
+                    (mState & FLAG_KEYGUARD_VISIBLE) != 0,
+                    (mState & FLAG_KEYGUARD_OCCLUDED) != 0,
+                    (mSysuiStateFlags & SYSUI_STATE_BOUNCER_SHOWING) != 0));
+        }
+    }
+
+    private boolean isTouchFirstPcNavigation() {
+        return mContext.getPcBar() != null
+                && mContext.getDisplayId() == Display.DEFAULT_DISPLAY
+                && Settings.Global.getInt(mContext.getContentResolver(),
+                        "pc_tablet_mode_switch_ui", 0) != 0
+                && Settings.Global.getInt(mContext.getContentResolver(),
+                        "pc_tablet_mode", 0) != 0;
+    }
+
+    @VisibleForTesting
+    static boolean shouldShowPcNavPill(boolean touchFirst, boolean keyguardVisible,
+            boolean keyguardOccluded, boolean bouncerShowing) {
+        // Occluding apps keep their navigation except while authentication is actually showing.
+        return !touchFirst || (!bouncerShowing && (!keyguardVisible || keyguardOccluded));
     }
 
     private void updateNavButtonInAppDisplayProgressForSysui() {

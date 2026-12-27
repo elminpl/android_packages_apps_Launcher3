@@ -19,8 +19,15 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.util.DisplayMetrics
+import android.view.Display.DEFAULT_DISPLAY
 import com.android.launcher3.Flags
+import com.android.launcher3.Utilities
+import com.android.launcher3.display.LauncherDisplayInfo.Companion.CHANGE_SUPPORTED_BOUNDS
 import com.android.launcher3.display.PortraitSize.Companion.from
 import com.android.launcher3.util.MutableDiffAwareRef
 import com.android.launcher3.util.WindowBounds
@@ -38,12 +45,32 @@ class DisplayInfoContainer(
         Flags.enableScalabilityForDesktopExperience() &&
             windowContext.packageManager.hasSystemFeature(PackageManager.FEATURE_PC)
 
+    private var touchFirstPcTabletUi = WindowManagerProxy.isTouchFirstPcTabletUi(windowContext)
+    private var cleanedUp = false
+    private val observeTouchFirst =
+        displayId == DEFAULT_DISPLAY && Utilities.isDesktopFormFactor(windowContext)
+    private val touchFirstObserver =
+        object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (!cleanedUp) notifyConfigChange()
+            }
+        }
+
     private val _info: MutableDiffAwareRef<LauncherDisplayInfo, Int> =
         MutableDiffAwareRef(getNewInfo())
     val info = _info.asListenable()
 
     init {
         windowContext.registerComponentCallbacks(this)
+        if (observeTouchFirst) {
+            for (key in listOf("pc_tablet_mode_switch_ui", "pc_tablet_mode")) {
+                windowContext.contentResolver.registerContentObserver(
+                    Settings.Global.getUriFor(key), false, touchFirstObserver
+                )
+            }
+            // Catch a change between initial snapshot and registration.
+            notifyConfigChange()
+        }
     }
 
     override fun onConfigurationChanged(config: Configuration) {
@@ -55,7 +82,8 @@ class DisplayInfoContainer(
                 windowContext.display.rotation != info.rotation ||
                 (wmProxy.showDesktopTaskbarForFreeformDisplay(windowContext) !=
                     info.showDesktopTaskbarForFreeformDisplay) ||
-                config.isNightModeActive != info.isNightModeActive
+                config.isNightModeActive != info.isNightModeActive ||
+                touchFirstPcTabletUi != WindowManagerProxy.isTouchFirstPcTabletUi(windowContext)
         ) {
             notifyConfigChange()
         }
@@ -63,17 +91,25 @@ class DisplayInfoContainer(
 
     fun notifyConfigChange() {
         val oldInfo = _info.value
+        val newTouchFirst = WindowManagerProxy.isTouchFirstPcTabletUi(windowContext)
+        val touchFirstChanged = newTouchFirst != touchFirstPcTabletUi
+        touchFirstPcTabletUi = newTouchFirst
         var newInfo = getNewInfo(oldInfo.perDisplayBounds)
 
         if (
-            newInfo.densityDpi != oldInfo.densityDpi ||
+            touchFirstChanged ||
+                newInfo.densityDpi != oldInfo.densityDpi ||
                 newInfo.fontScale != oldInfo.fontScale ||
-                newInfo.navigationMode != oldInfo.navigationMode
+                newInfo.navigationMode != oldInfo.navigationMode ||
+                newInfo.showDesktopTaskbarForFreeformDisplay !=
+                    oldInfo.showDesktopTaskbarForFreeformDisplay
         ) {
             // Bounds cache may not be valid anymore, recreate without cache
             newInfo = getNewInfo()
         }
-        val flags = oldInfo.diff(newInfo)
+        // Even equal bounds can require new hotseat padding after switching modes.
+        val flags =
+            oldInfo.diff(newInfo) or (if (touchFirstChanged) CHANGE_SUPPORTED_BOUNDS else 0)
         if (flags != 0) _info.dispatchValue(newInfo, flags)
     }
 
@@ -92,6 +128,10 @@ class DisplayInfoContainer(
     override fun onLowMemory() {}
 
     fun cleanup() {
+        cleanedUp = true
+        if (observeTouchFirst) {
+            windowContext.contentResolver.unregisterContentObserver(touchFirstObserver)
+        }
         windowContext.unregisterComponentCallbacks(this)
     }
 }

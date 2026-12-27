@@ -21,15 +21,25 @@ import static com.android.launcher3.LauncherState.ALL_APPS;
 import static com.android.launcher3.LauncherState.NORMAL;
 import static com.android.launcher3.LauncherState.OVERVIEW;
 import static com.android.launcher3.MotionEventsUtils.isTrackpadMotionEvent;
+import static com.android.launcher3.taskbar.TaskbarManagerImpl.ENABLE_TASKBAR_URI;
 import static com.android.window.flags.Flags.betterDeskDeactivationInRecentsTransition;
 
+import android.provider.Settings;
+import android.view.Display;
+import android.view.DisplayCutout;
+import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.WindowInsets;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.android.internal.jank.Cuj;
 import com.android.launcher3.DeviceProfile;
 import com.android.launcher3.Launcher;
 import com.android.launcher3.LauncherState;
+import com.android.launcher3.Utilities;
 import com.android.launcher3.allapps.AllAppsTransitionController;
+import com.android.launcher3.display.DisplayController;
 import com.android.launcher3.states.StateAnimationConfig;
 import com.android.launcher3.testing.shared.ResourceUtils;
 import com.android.launcher3.touch.AbstractStateChangeTouchController;
@@ -37,6 +47,7 @@ import com.android.launcher3.touch.AllAppsSwipeController;
 import com.android.launcher3.touch.SingleAxisSwipeDetector;
 import com.android.launcher3.uioverrides.QuickstepLauncher;
 import com.android.launcher3.uioverrides.states.OverviewState;
+import com.android.launcher3.util.SettingsCache;
 import com.android.launcher3.util.WindowBlurState;
 import com.android.quickstep.SystemUiProxy;
 import com.android.systemui.contextualeducation.GestureType;
@@ -62,10 +73,13 @@ public class PortraitStatesTouchController extends AbstractStateChangeTouchContr
 
     @Override
     protected boolean canInterceptTouch(MotionEvent ev) {
-        // The swipe to all apps starts at the bottom edge (touchpad scrolls from anywhere): one
-        // that starts on the empty desktop opens nothing (issue #243).
+        // Keep the desktop's bottom-edge policy (issue #243), but allow touch-first tablet
+        // mode to open All Apps by swiping the workspace. Mouse input remains unchanged.
         boolean isNormal = mLauncher.isInState(NORMAL);
-        boolean interceptAnywhere = isNormal && (isTrackpadMotionEvent(ev) || isAtBottomEdge(ev));
+        boolean touchFirst = isNormal && isTouchFirstPcTabletMode();
+        boolean interceptAnywhere = isNormal && allowsHomeSwipe(
+                isTrackpadMotionEvent(ev), isAtBottomEdge(ev, touchFirst), touchFirst,
+                ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN));
         if (mCurrentAnimation != null) {
             AllAppsTransitionController allAppsController = mLauncher.getAllAppsController();
             if (ev.getY() >= allAppsController.getShiftRange() * allAppsController.getProgress()
@@ -175,12 +189,50 @@ public class PortraitStatesTouchController extends AbstractStateChangeTouchContr
         }
     }
 
+    private boolean isTouchFirstPcTabletMode() {
+        if (!Utilities.isDesktopFormFactor(mLauncher)
+                || mLauncher.getDisplay() == null
+                || mLauncher.getDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) {
+            return false;
+        }
+        // Keep the policy in sync with DesktopDisplayModeController.
+        return allowsWorkspaceSwipe(
+                mLauncher.getDisplay().getDisplayId(),
+                Settings.Global.getInt(mLauncher.getContentResolver(),
+                        "pc_tablet_mode_switch_ui", 0) != 0,
+                Settings.Global.getInt(mLauncher.getContentResolver(),
+                        "pc_tablet_mode", 0) != 0);
+    }
+
+    @VisibleForTesting
+    static boolean allowsWorkspaceSwipe(int displayId, boolean switchUi, boolean tabletMode) {
+        return displayId == Display.DEFAULT_DISPLAY && switchUi && tabletMode;
+    }
+
+    @VisibleForTesting
+    static boolean allowsHomeSwipe(boolean trackpad, boolean bottomEdge, boolean touchFirst,
+            boolean touchscreen) {
+        return trackpad || bottomEdge || (touchFirst && touchscreen);
+    }
+
     /**
      * Whether the touch starts at the bottom edge: on the taskbar or navigation bar when the
      * launcher gets it, else within the system's bottom gesture height from the screen's bottom.
      */
-    private boolean isAtBottomEdge(MotionEvent ev) {
-        int edge = Math.max(mLauncher.getDeviceProfile().getInsets().bottom, mBottomEdgeHeight);
+    private boolean isAtBottomEdge(MotionEvent ev, boolean touchFirst) {
+        DeviceProfile dp = mLauncher.getDeviceProfile();
+        int bottomInset = dp.getInsets().bottom;
+        if (touchFirst && dp.getDeviceProperties().getTaskbarConfiguration().isTaskbarPresent()
+                && !dp.getDeviceProperties().getDeviceConfiguration().isGestureMode()
+                && SettingsCache.INSTANCE.get(mLauncher).getValue(ENABLE_TASKBAR_URI)
+                && !DisplayController.getInfo(mLauncher).getShowDesktopTaskbarForFreeformDisplay()) {
+            // Home may reserve space for a separate PC navigation pill. That synthetic
+            // workspace inset is not an expanded mouse/pen swipe starting zone.
+            WindowInsets insets = mLauncher.getDragLayer().getRootWindowInsets();
+            DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
+            bottomInset = cutout == null ? 0 : cutout.getSafeInsetBottom();
+        }
+        int edge = Math.max(bottomInset, mBottomEdgeHeight);
         return ev.getY() >= mLauncher.getDragLayer().getHeight() - edge;
     }
 

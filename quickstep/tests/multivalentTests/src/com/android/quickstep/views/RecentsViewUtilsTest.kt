@@ -17,11 +17,16 @@
 package com.android.quickstep.views
 
 import android.annotation.UserIdInt
+import android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD
+import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
+import android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Process
 import android.platform.test.annotations.EnableFlags
 import android.platform.test.flag.junit.SetFlagsRule
+import android.view.Display.DEFAULT_DISPLAY
 import android.widget.OverScroller
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.android.launcher3.AbstractFloatingView
@@ -46,6 +51,8 @@ import com.android.quickstep.fallback.RecentsState.Companion.DEFAULT
 import com.android.quickstep.fallback.RecentsState.Companion.HIDDEN
 import com.android.quickstep.task.thumbnail.TaskContentView
 import com.android.quickstep.task.thumbnail.TaskThumbnailView
+import com.android.quickstep.util.DesktopTask
+import com.android.quickstep.util.SingleTask
 import com.android.quickstep.window.RecentsWindowManager
 import com.android.systemui.shared.recents.model.Task
 import com.android.systemui.shared.recents.model.Task.TaskKey
@@ -103,6 +110,79 @@ class RecentsViewUtilsTest {
                 uiExecutor,
                 abstractFloatingViewHelper,
             )
+    }
+
+    @Test
+    fun foldFullscreenTasks_touchFirst_keepsDefaultDisplayCard() {
+        val task = createTask(TASK_ID_1, MY_PACKAGE_NAME_1, Process.myUserHandle().identifier)
+        task.key.setWindowingMode(WINDOWING_MODE_FULLSCREEN)
+        task.appBounds = Rect(0, 0, 100, 100)
+        val card = SingleTask(task)
+        val desk = DesktopTask(1, DEFAULT_DISPLAY, emptyList())
+
+        val result =
+            utils.foldFullscreenTasksIntoDesks(listOf(card, desk), { 1 }, true)
+
+        assertThat(result).containsExactly(card, desk).inOrder()
+    }
+
+    @Test
+    fun foldFullscreenTasks_touchFirst_doesNotChangeFreeformGrouping() {
+        val task = createTask(TASK_ID_1, MY_PACKAGE_NAME_1, Process.myUserHandle().identifier)
+        task.key.setWindowingMode(WINDOWING_MODE_FREEFORM)
+        task.appBounds = Rect(0, 0, 100, 100)
+        val desk = DesktopTask(1, DEFAULT_DISPLAY, emptyList())
+        val result = utils.foldFullscreenTasksIntoDesks(listOf(SingleTask(task), desk), { 1 }, true)
+        assertThat(result).hasSize(1)
+        assertThat((result.single() as DesktopTask).tasks).containsExactly(task)
+    }
+
+    @Test
+    fun foldFullscreenTasks_desktopMode_preservesExistingFolding() {
+        val task = createTask(TASK_ID_1, MY_PACKAGE_NAME_1, Process.myUserHandle().identifier)
+        task.key.setWindowingMode(WINDOWING_MODE_FULLSCREEN)
+        task.appBounds = Rect(0, 0, 100, 100)
+        val desk = DesktopTask(1, DEFAULT_DISPLAY, emptyList())
+
+        val result =
+            utils.foldFullscreenTasksIntoDesks(listOf(SingleTask(task), desk), { 1 }, false)
+
+        assertThat(result).hasSize(1)
+        val folded = result.single() as DesktopTask
+        assertThat(folded.tasks).containsExactly(task)
+        assertThat(folded.offDeskTaskIds).containsExactly(TASK_ID_1)
+    }
+
+    @Test
+    fun foldFullscreenTasks_touchFirst_externalDisplayStillFolds() {
+        val component = ComponentName(MY_PACKAGE_NAME_1, CLASS_NAME)
+        val task =
+            Task(
+                TaskKey(
+                    TASK_ID_1,
+                    WINDOWING_MODE_FULLSCREEN,
+                    Intent().setComponent(component),
+                    component,
+                    Process.myUserHandle().identifier,
+                    2000,
+                    DISPLAY_ID,
+                    component,
+                    1,
+                    false,
+                    false,
+                    ACTIVITY_TYPE_STANDARD,
+                    false,
+                )
+            ).apply { appBounds = Rect(0, 0, 100, 100) }
+        val desk = DesktopTask(1, DISPLAY_ID, emptyList())
+
+        val result =
+            utils.foldFullscreenTasksIntoDesks(listOf(SingleTask(task), desk), { 1 }, true)
+
+        assertThat(result).hasSize(1)
+        val folded = result.single() as DesktopTask
+        assertThat(folded.tasks).containsExactly(task)
+        assertThat(folded.offDeskTaskIds).containsExactly(TASK_ID_1)
     }
 
     @Test
