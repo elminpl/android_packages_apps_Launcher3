@@ -1,0 +1,50 @@
+name: Touch-first host regression
+
+on:
+  push:
+    branches:
+      - 'test/touch-first-regression-646-648-651'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-regression:
+    name: Host Java syntax and policy regression (not Android build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UPSTREAM_BASE_SHA: '92554d24feebc90122d5a8cd3e1d8c41e8ae4cc3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+            quickstep/src/com/android/launcher3/taskbar/TaskbarInsetsController.kt
+            quickstep/tests/multivalentTests/src/com/android/launcher3/taskbar/TaskbarInsetsControllerTest.kt
+            quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/PortraitStatesTouchController.java
+            quickstep/tests/multivalentTests/src/com/android/launcher3/uioverrides/touchcontrollers/PortraitStatesTouchControllerTest.java
+            src/com/android/launcher3/DeviceProfile.java
+            src/com/android/launcher3/display/DisplayInfoContainer.kt
+            src/com/android/launcher3/util/window/WindowManagerProxy.java
+            tests/multivalentTests/src/com/android/launcher3/util/window/WindowManagerProxyTest.kt
+            quickstep/src/com/android/quickstep/views/RecentsViewUtils.kt
+            quickstep/tests/multivalentTests/src/com/android/quickstep/views/RecentsViewUtilsTest.kt
+            quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+            quickstep/src/com/android/launcher3/taskbar/pc/PcBar.kt
+            quickstep/tests/multivalentTests/src/com/android/launcher3/taskbar/NavbarButtonsViewControllerTest.kt
+            .github/ci/touch_first_regression.py
+            .github/ci/TOUCH_FIRST_TEST.md
+            .github/workflows/touch-first-regression.yml
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check integrated diff whitespace
+        run: git diff --check "$UPSTREAM_BASE_SHA" HEAD
+      - name: Parse changed Java and run production policy cases
+        run: python3 .github/ci/touch_first_regression.py .
